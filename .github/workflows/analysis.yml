@@ -1,0 +1,138 @@
+name: Analyze Holmes disks
+run-name: Holmes catalog · ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'deploy' }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Analysis mode (publish-only does not access S3)
+        type: choice
+        options:
+          - pending
+          - retry-errors
+          - rescan-match
+          - inventory-only
+          - publish-only
+        default: pending
+        required: true
+      batch_size:
+        description: Maximum images to analyze (all can take hours)
+        type: choice
+        options:
+          - '1'
+          - '100'
+          - '500'
+          - '1000'
+          - all
+        default: '100'
+        required: true
+      path_filter:
+        description: Optional literal filename or folder substring; required for rescan-match
+        type: string
+        required: false
+      workers:
+        description: Concurrent downloads (1–4)
+        type: choice
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '4'
+        default: '4'
+        required: true
+  push:
+    branches: [main]
+    paths:
+      - index.html
+      - style.css
+      - app.js
+      - catalog.json
+      - .github/workflows/analysis.yml
+
+permissions:
+  contents: read
+
+# Serialize manual scans and site publishing; never cancel a running scan.
+concurrency:
+  group: holmes-catalog
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: Owner-only analysis
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'billlange1968/pd-atari-catalog' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'billlange1968' &&
+      github.triggering_actor == 'billlange1968'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the configuration and latest catalog
+        uses: actions/checkout@v6
+        with:
+          ref: main
+      - name: Verify analyzer and batch-control tests
+        run: python3 -m unittest -v test_analyzer.py test_run_analysis.py
+      - name: Configure repository commit identity
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Analyze disks and save checkpoints
+        env:
+          SCAN_MODE: ${{ inputs.mode }}
+          BATCH_SIZE: ${{ inputs.batch_size }}
+          PATH_FILTER: ${{ inputs.path_filter }}
+          WORKERS: ${{ inputs.workers }}
+        run: |
+          python3 run_analysis.py --mode "$SCAN_MODE" --limit "$BATCH_SIZE" \
+            --path-filter="$PATH_FILTER" --workers "$WORKERS" --commit
+
+  build:
+    name: Package current searchable catalog
+    needs: scan
+    if: >-
+      always() &&
+      github.repository == 'billlange1968/pd-atari-catalog' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || needs.scan.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Check out latest catalog on main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Verify metadata and stage public files only
+        run: |
+          python3 -m json.tool catalog.json > /dev/null
+          mkdir -p _site
+          cp index.html style.css app.js catalog.json _site/
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    name: Publish catalog to GitHub Pages
+    needs: build
+    if: ${{ always() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
