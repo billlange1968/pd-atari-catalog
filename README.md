@@ -30,6 +30,22 @@ A compatible filesystem is **not** a guarantee of the specific DOS that booted i
 
 File language cannot always be recovered from compiled machine code. The analyzer identifies Atari BASIC SAVE-format pointer structures, Atari segmented binary files, recognizable BASIC listings, ACTION! and 6502 assembly source patterns, text with ASCII or ATASCII line endings, and some archive signatures. Filename extensions supply low-confidence classifications if content inspection is inconclusive. Some editor-specific, tokenized or compressed source formats may remain unknown.
 
+## Owner-only cloud analysis
+
+The public GitHub Pages site has no scan controls. Sign in to GitHub as `billlange1968` and open **Actions → Analyze Holmes disks → Run workflow** on the repository. Keep the branch set to `main`.
+
+- **pending** scans previously unanalyzed supported images.
+- **retry-errors** retries only prior failed analyses.
+- **rescan-match** reanalyzes supported images that match the required filename or folder substring.
+- **inventory-only** refreshes the list of available image links without downloading disk images.
+- **publish-only** redeploys the current catalog without accessing the archive.
+
+Choose 1, 100, 500, 1,000, or all matching images, and optionally enter a literal, case-insensitive path substring. The default is 100 images and four concurrent downloads. A new run resumes from the committed catalog; completed batches are committed in increments of at most 100. The workflow stops before launching another batch when its time budget is reached, or when a batch has many errors. If a run is interrupted, the next run can continue from the last committed checkpoint. Use **publish-only** if a cancelled or failed run saved checkpoints but did not redeploy.
+
+On success, GitHub Pages is updated automatically. The workflow is limited to the owner account and the main branch; it rejects other actors and forked repositories. GitHub Actions logs and workflow source are public in this public repository, but visitors cannot dispatch the workflow. Do not add collaborators with write access if you want the Run workflow button to remain owner-only.
+
+An all-remaining scan may take hours, incur archive bandwidth costs, and require more than one run. Unsupported images are not scanned.
+
 ## Run the scanner locally
 
 Requires Python 3.10 or later, Internet access, and no additional Python packages.
@@ -77,7 +93,7 @@ Do not commit the SQLite checkpoint or the original disk images.
 python -m http.server 8000
 ```
 
-Open [http://localhost:8000](http://localhost:8000). The website is static and does not require an API, database server or cross-origin disk access. GitHub Pages should publish from the default branch, root folder, using Settings → Pages → Deploy from a branch → main → / (root). GitHub Pages may need a few minutes to deploy.
+Open [http://localhost:8000](http://localhost:8000). The website is static and does not require an API, database server or cross-origin disk access. GitHub Pages publishes via the repository’s custom GitHub Actions workflow (Settings → Pages → Source → GitHub Actions). Changes to the public site files or a successful owner-triggered analysis automatically deploy the latest catalog. GitHub Pages may need a few minutes to deploy.
 
 ## Repository structure
 
@@ -90,6 +106,9 @@ Open [http://localhost:8000](http://localhost:8000). The website is static and d
 | `build_catalog.py` | Public HTML inventory, download, checkpoint, JSON export |
 | `catalog.json` | Inventory and the actual pilot results |
 | `test_analyzer.py` | Synthetic fixture tests |
+| `run_analysis.py` | Cloud batch runner with durable Git checkpoints |
+| `test_run_analysis.py` | Batch-control tests |
+| `.github/workflows/analysis.yml` | Owner-only manual analysis and Pages deployment |
 
 ## Proposed development milestones
 
