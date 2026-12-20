@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Search disk images and file directories from the Holmes Atari 8-bit Collection.">
+<title>Holmes Collection • Atari 8-bit disk catalog</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong>HOLMES COLLECTION</strong><span>ATARI 8-BIT SOFTWARE ARCHIVE</span></div></div><nav><a href="https://langesite.com/Holmes/index.html">Original archive ↗</a><a href="https://github.com/billlange1968/pd-atari-catalog">Project on GitHub ↗</a></nav></header>
+<main>
+<section class="overview">
+<div class="heading"><div><p class="eyebrow">DISK CATALOG</p><h1>Explore the collection.</h1><p class="intro">Discover the files inside Atari disk images, identify disk filesystems and DOS evidence, and find source code, games, documents, and more.</p></div><div class="asof" id="updated">Loading catalog…</div></div>
+<div id="stats" class="stats" aria-label="Catalog statistics"><div><span>Total disk images</span><strong>—</strong></div><div><span>Directories indexed</span><strong>—</strong></div><div><span>Files discovered</span><strong>—</strong></div><div><span>Awaiting analysis</span><strong>—</strong></div></div>
+<div class="coverage"><div class="progress" role="progressbar" aria-label="Disk analysis coverage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="progress-bar"></span></div><span id="coverage-label"></span></div>
+</section>
+<section class="workspace">
+<div class="controls">
+<label class="search-label" for="query">Search the archive</label>
+<div class="search-field"><span aria-hidden="true">⌕</span><input id="query" type="search" placeholder="Disk name, file name, DOS, BASIC, ACTION!…" autocomplete="off"><button id="clear" type="button" aria-label="Clear search and filters">Clear</button></div>
+<div class="filters"><label>Collection<select id="collection"><option value="">All collections</option></select></label><label>Filesystem<select id="filesystem"><option value="">All filesystems</option></select></label><label>File type<select id="filetype"><option value="">All file types</option></select></label><label>Scan status<select id="status"><option value="">All statuses</option></select></label><label>Format<select id="format"><option value="">All formats</option></select></label></div>
+</div>
+<div class="results-header"><div><h2>Disk images</h2><span id="result-count" role="status" aria-live="polite"></span></div><div class="actions"><label class="sort-label" for="sort">Sort</label><select id="sort"><option value="analyzed">Analyzed first</option><option value="name">Name A–Z</option><option value="files">Most files</option></select><button id="export" class="secondary" type="button">Export CSV</button></div></div>
+<div class="results-grid"><section class="results-panel" aria-label="Disk results"><div class="table-scroll"><table><thead><tr><th>Disk image</th><th>Filesystem / DOS</th><th>Files</th><th>Status</th></tr></thead><tbody id="rows"><tr><td colspan="4" class="empty">Loading the catalog…</td></tr></tbody></table></div><div class="pagination"><button class="secondary" id="prev" type="button">← Previous</button><span id="page-label"></span><button class="secondary" id="next" type="button">Next →</button></div></section>
+<aside class="detail" id="detail" aria-label="Disk details"><div id="detail-content"><div class="detail-empty"><span class="disk-symbol" aria-hidden="true">▣</span><h2>Select a disk</h2><p>View its directory, file classifications, DOS evidence and original image link.</p></div></div></aside></div>
+<div class="footnote"><strong>About the results</strong><p>DOS and file types are based on validated structures, content signatures, or filename evidence. Compatibility is not proof of an installed DOS version. Unrecognized disks may use a custom bootloader or an unsupported filesystem. The catalog contains metadata only; images remain in the original AWS-hosted archive.</p></div>
+</section>
+</main>
+<footer><span>Holmes Collection · Atari 8-bit preservation</span><span id="version"></span></footer>
+</body></html>

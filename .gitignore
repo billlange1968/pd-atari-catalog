@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.catalog-state.sqlite*
+catalog.json.tmp
+*.atr
+*.xfd
+*.atx
+*.dcm
+*.pro
+*.ATR
+*.XFD
+*.ATX
+*.DCM
+*.PRO
