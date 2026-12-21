@@ -6,22 +6,28 @@ A read-only preservation and discovery project for the [Holmes Atari archive](ht
 
 GitHub Pages: [billlange1968.github.io/pd-atari-catalog/](https://billlange1968.github.io/pd-atari-catalog/)
 
-Search by disk name, archive folder, individual filename, filesystem, DOS evidence or file type. Combine filters for collection, format, filesystem, file type and analysis status. Choose a disk to view its directory, size, geometry, SHA-256, evidence, warnings and link back to its original location. Export filtered disk records to CSV.
+Search by disk name, archive folder, individual filename, filesystem, DOS evidence or file type. Combine filters for collection, format, filesystem, file type and analysis status. Choose a disk to view its directory, size, geometry, SHA-256, evidence, warnings and link back to its original location. Export filtered disk records to CSV, or use **Unrecognized CSV** for the complete live unrecognized list including original URLs, SHA-256, disk geometry and blank manual-review columns.
 
 ## Current scope
 
-The initial catalog inventories **all 13,724 distinct links to recognized disk-image containers** discovered in the public index on December 20, 2026. It is deliberately a **pilot**, not a full transcription: **52 images attempted; 32 indexed, 6 partially indexed, 14 unrecognized; 459 file entries cataloged; 12,705 pending and 967 unsupported containers.** Run the scanner to expand coverage.
+The inventory originally contained 13,724 distinct disk-image links. The live catalog is authoritative for current counts. The first full pass attempted 12,757 supported images; 5,869 were unrecognized, 967 unsupported. Version 1.1 adds a resumable second pass without replacing existing metadata.
 
 The catalog includes ATR, XFD, DCM, ATX, PRO and their gzip-wrapped variants. Ordinary standalone BAS files, COM files, ZIP/ARC archives and disk images nested inside arbitrary archives are not inventoried in this release.
 
-| Capability | First release |
+| Capability | Current analyzer |
 |---|---|
 | ATR, common XFD geometries, gzip-wrapped ATR/XFD | Supported; validates geometry |
 | Atari DOS 2.x, DOS 2.5 enhanced density | Reads standard directories and file chains |
 | MyDOS-compatible | Reads supported directory structures and wide sector links, including subdirectories |
 | SpartaDOS-compatible | Reads common sector maps, directories and subdirectories |
 | Exact installed DOS version | Evidence only; may be unknown |
-| DOS 3, DOS 4, DOS XE, OSS OS/A+ 4, custom boot disks | Not decoded |
+| Atari DOS 1 | Reads legacy 720-sector filesystem |
+| Atari DOS 3 | Reads 720/1040-sector directory and block chains |
+| Atari DOS 4 | Reads tested 720-sector mode 0x52; other modes remain unsupported |
+| Atari DOS XE | Validates volume, root directory and file labels; subdirectories and other geometries require more testing |
+| Custom boot disks | Conservative probable-boot classification; not emulator-tested |
+| Zero-filled disks | Detect all-zero payloads; no general damage claim |
+| OSS OS/A+ 4 | Not decoded |
 | DCM, ATX, PRO | Inventoried; decoder not implemented |
 | File type | Content signatures first; filename heuristics clearly marked, unknown permitted |
 | Deleted files / copy-protected data recovery | Not attempted |
@@ -36,11 +42,12 @@ The public GitHub Pages site has no scan controls. Sign in to GitHub as `billlan
 
 - **pending** scans previously unanalyzed supported images.
 - **retry-errors** retries only prior failed analyses.
+- **reanalyze-unrecognized** revisits only old unrecognized results once per analyzer version, grouping identical previous SHA-256 + format. Batch size counts representative downloads, and a result is reused only if the representative still matches its old digest. Other URLs are presumed unchanged since their previous identical hash; use rescan-match to verify current bytes independently.
 - **rescan-match** reanalyzes supported images that match the required filename or folder substring.
 - **inventory-only** refreshes the list of available image links without downloading disk images.
 - **publish-only** redeploys the current catalog without accessing the archive.
 
-Choose 1, 100, 500, 1,000, or all matching images, and optionally enter a literal, case-insensitive path substring. The default is 100 images and four concurrent downloads. A new run resumes from the committed catalog; completed batches are committed in increments of at most 100. The workflow stops before launching another batch when its time budget is reached, or when a batch has many errors. If a run is interrupted, the next run can continue from the last committed checkpoint. Use **publish-only** if a cancelled or failed run saved checkpoints but did not redeploy.
+Choose 1, 100, 500, 1,000, or all matching images, and optionally enter a literal, case-insensitive path substring. The default is 100 images and four concurrent downloads. A new run resumes from the committed catalog; completed batches are committed in increments of at most 100 representative downloads. The workflow stops before launching another batch when its time budget is reached, or when a batch has many errors. If a run is interrupted, the next run can continue from the last committed checkpoint. Use **publish-only** if a cancelled or failed run saved checkpoints but did not redeploy.
 
 On success, GitHub Pages is updated automatically. The workflow is limited to the owner account and the main branch; it rejects other actors and forked repositories. GitHub Actions logs and workflow source are public in this public repository, but visitors cannot dispatch the workflow. Do not add collaborators with write access if you want the Run workflow button to remain owner-only.
 
@@ -112,9 +119,9 @@ Open [http://localhost:8000](http://localhost:8000). The website is static and d
 
 ## Proposed development milestones
 
-1. Expand ATR/XFD scan and audit false DOS/file-type classifications.
+1. Reanalyze previous unrecognized ATR/XFD images; audit probable boot candidates in Altirra and verify DOS/file-type classifications.
 2. Build a verified DOS fingerprint registry (DOS 2.0S, 2.5, MyDOS, SmartDOS, SpartaDOS, etc.) and add unit fixtures from redistributable examples.
-3. Add DOS 3, DOS 4, DOS XE and OS/A+ filesystem parsers.
+3. Extend DOS 4 modes and DOS XE subdirectories; add OS/A+ and other filesystem parsers.
 4. Implement DCM/ATX/PRO reading and protected/custom boot disk detection.
 5. Add source listings for material that permits redistribution, duplicate grouping by SHA-256 and richer file types.
 6. Add a shardable search index if the fully populated JSON grows too large for responsive browser search or GitHub file limits.
@@ -127,3 +134,10 @@ Open [http://localhost:8000](http://localhost:8000). The website is static and d
 - [Altirra BASIC manual — SAVE file structure](https://www.seriouscomputerist.atariverse.com/media/pdf/manual/Altirra%20BASIC%20-%20Manual%20%282018-08-12%29.pdf)
 
 The project publishes metadata and links to the existing archive, not copied program contents. A filename or collection name is not proof that an individual program is public domain. Software rights remain with their respective holders.
+
+## Second-pass format references
+
+- [Atari DOS 3 System Reference Manual](https://www.atarimania.com/documents/Atari_DOS_3_System_Reference_Manual.pdf) and [format notes](https://docs.rs/atari-disk/latest/atari_disk/formats/index.html).
+- [Atari DOS Four Technical Reference Manual](https://atarimuseum.ctrl-alt-rees.com/computers/8bits/DOS/Atari/Dos%204/Atari_DOS_4_tech_ref_manual.pdf).
+- [Atari DOS XE Owner’s Manual](https://www.atarimania.com/documents/Atari_DOS_XE_XF551_Disk_Drive_Owners_Manual.pdf).
+- [Atari Technical Reference Notes](https://bitsavers.trailing-edge.com/pdf/atari/400_800/CO16555_Atari_Home_Computer_Technical_Reference_Notes_1982.pdf), boot header.

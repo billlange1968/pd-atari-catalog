@@ -9,13 +9,14 @@ on:
         options:
           - pending
           - retry-errors
+          - reanalyze-unrecognized
           - rescan-match
           - inventory-only
           - publish-only
         default: pending
         required: true
       batch_size:
-        description: Maximum images to analyze (all can take hours)
+        description: Maximum downloads (second pass groups identical prior hashes)
         type: choice
         options:
           - '1'

@@ -27,6 +27,54 @@ def sparta_image():
     return atr(s)
 
 class Tests(unittest.TestCase):
+    def test_dos1(self):
+        s=[bytearray(128) for _ in range(720)]
+        s[359][:5]=b'\x01'+le(709)+le(708)
+        s[360][:16]=b'\x40'+le(1)+le(2)+b'HELLO   TXT'
+        s[1][:4]=b'HI!\x9b';s[1][-1]=0x84
+        a=analyze(atr(s),'ATR')
+        self.assertEqual(a['filesystem'],'Atari DOS 1-compatible')
+        self.assertEqual(a['files'][0]['bytes'],4)
+    def test_dos3(self):
+        s=[bytearray(128) for _ in range(720)]
+        s[15][14:16]=b'\x57\xa5'
+        s[15][16:32]=b'\xc0HELLO   TXT'+bytes((1,0))+le(4)
+        s[23][:]=bytes([0xfd]+[0xfe]*86+[0xff]*41)
+        s[24][:4]=b'HI!\x9b'
+        a=analyze(atr(s),'ATR')
+        self.assertEqual(a['filesystem'],'Atari DOS 3-compatible');self.assertEqual(a['files'][0]['bytes'],4)
+        s[23][0]=0
+        self.assertEqual(analyze(atr(s),'ATR')['status'],'partial')
+    def test_dos4(self):
+        s=[bytearray(128) for _ in range(720)]
+        s[359][0]=0x52
+        s[348][:16]=bytes([0x40,1,3,8,0])+b'HELLO   TXT'
+        s[0][:4]=b'HI!\x9b'
+        a=analyze(atr(s),'ATR')
+        self.assertEqual(a['filesystem'],'Atari DOS 4-compatible');self.assertEqual(a['files'][0]['bytes'],4)
+    def test_dosxe(self):
+        s=[bytearray(128) for _ in range(720)]
+        def write(n,b):s[2*n-1][:]=b[:128];s[2*n][:]=b[128:]
+        s[0][0]=0x58
+        v=bytearray(256);v[8:10]=b'\x12\x34';write(4,v)
+        label=b'\x01\x00\x12\x34';root=bytearray(256)
+        root[0]=0x42;root[1:12]=b'HELLO   TXT';root[14]=4
+        root[15:19]=label;root[19:21]=le(6)
+        root[250:]=b'\x00\x00\x12\x34\x00\xff';write(5,root)
+        mp=bytearray(256);mp[:2]=le(7);mp[250:]=label+b'\x00\x80';write(6,mp)
+        data=bytearray(256);data[:4]=b'HI!\x9b';data[250:]=label+b'\x00\x00';write(7,data)
+        a=analyze(atr(s),'ATR')
+        self.assertEqual(a['filesystem'],'Atari DOS XE-compatible');self.assertEqual(a['files'][0]['bytes'],4)
+        s[14][-1]=1
+        self.assertEqual(analyze(atr(s),'ATR')['status'],'partial')
+    def test_boot_candidate_and_blank(self):
+        s=[bytearray(128) for _ in range(720)]
+        self.assertEqual(analyze(atr(s),'ATR')['status'],'blank')
+        s[0][:6]=b'\x00\x01'+le(0x700)+le(0x706)
+        s[0][6:20]=b'\x4c\x06\x07\xa9\x20\x8d\x00\x04\xa2\x42\x60\x10\x11\x12'
+        self.assertEqual(analyze(atr(s),'ATR')['status'],'boot_candidate')
+        s[0][2:4]=le(0)
+        self.assertEqual(analyze(atr(s),'ATR')['status'],'unrecognized')
     def test_dos2(self):
         a=analyze(dos2_image(),'ATR')
         self.assertEqual(a['status'],'indexed')

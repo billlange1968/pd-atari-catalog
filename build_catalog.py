@@ -57,7 +57,7 @@ def work(d,attempts):
         except Exception as ex:
             last=str(ex)
             if i+1<attempts:time.sleep(1.5*2**i)
-    return {"status":"error","error":last,"files":[]}
+    return {"analysis_version":ANALYZER_VERSION,"status":"error","error":last,"files":[]}
 
 def select_sample(items,n):
     """Deterministic, diverse pilot: prioritize a few explicit master disks, then random."""
@@ -96,8 +96,8 @@ def main():
     if not args.refresh and args.output.exists():
         try:
             old=json.loads(args.output.read_text())
-            if old.get("analyzer_version")==ANALYZER_VERSION:
-                con.executemany("insert or ignore into analysis values (?,?,?)",[(r["url"],ANALYZER_VERSION,json.dumps({k:v for k,v in r.items() if k not in ("url","id","path","format")})) for r in old["disks"] if r.get("status") not in ("pending","unsupported")])
+            if old.get("analyzer_version") in ("1.0.0",ANALYZER_VERSION):
+                con.executemany("insert into analysis values (?,?,?) on conflict(url) do update set version=excluded.version,data=excluded.data where analysis.version!=excluded.version",[(r["url"],ANALYZER_VERSION,json.dumps({"analysis_version":old["analyzer_version"],**{k:v for k,v in r.items() if k not in ("url","id","path","format")}})) for r in old["disks"] if r.get("status") not in ("pending","unsupported")])
                 con.commit()
         except (KeyError,ValueError):pass
     if args.refresh:

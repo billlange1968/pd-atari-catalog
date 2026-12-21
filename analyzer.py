@@ -4,7 +4,7 @@ import gzip, hashlib, io, re, struct
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-ANALYZER_VERSION = "1.0.0"
+ANALYZER_VERSION = "1.1.0"
 MAX_IMAGE = 32 * 1024 * 1024
 MAX_FILES = 10000
 
@@ -126,15 +126,22 @@ def file_record(path, data, sectors=None, locked=False, start=None, error=None, 
     if error:r["warning"]=error
     return r
 
-def dos2_chain(d,start,count,index,wide):
+def dos2_chain(d,start,count,index,wide,legacy=False):
     if start==0 and count==0:return b""
     out=bytearray(); current=start; seen=set()
     while current:
         if current in seen: raise DiskError("cycle in file sector chain")
         seen.add(current)
         if len(seen)>count: raise DiskError("chain exceeds directory sector count")
-        if current<=3 or 360<=current<=368: raise DiskError("chain points into reserved sector")
+        if current<=(1 if legacy else 3) or 360<=current<=368: raise DiskError("chain points into reserved sector")
         sec=d.sector(current); high,low,n=sec[-3:]
+        if legacy:
+            if ((high&3)<<8)|low:
+                if n&0x80 or n!=((len(seen)-1)&0x7f): raise DiskError("DOS 1 sequence mismatch")
+                n=len(sec)-3
+            else:
+                if not n&0x80: raise DiskError("DOS 1 final byte-count flag missing")
+                n &= 0x7f
         if n>len(sec)-3: raise DiskError("invalid sector byte count")
         if not wide and high>>2 != index: raise DiskError("directory file-number mismatch in sector link")
         out.extend(sec[:n])
@@ -145,7 +152,8 @@ def dos2_chain(d,start,count,index,wide):
 def read_dos2(d):
     if d.sectors<368:return None
     vtoc=d.sector(360); total=u16(vtoc,1); free=u16(vtoc,3)
-    if not (2<=vtoc[0]<=80 and 0<total<=d.sectors and free<=total):return None
+    legacy=d.sectors==720 and d.sector_size==128 and vtoc[0]==1 and total==709 and free<=total
+    if not legacy and not (2<=vtoc[0]<=80 and 0<total<=d.sectors and free<=total):return None
     enhanced=d.sector_size==128 and d.sectors==1040 and vtoc[0]==2 and total in (707,1010,1011)
     files=[]; warnings=[]; visited=set(); saw_mydos=vtoc[0]>2 or (d.sectors==720 and total==708)
     system_data={}
@@ -161,6 +169,9 @@ def read_dos2(d):
             if flag&0x80:continue
             subdir=flag&0x10 and flag&~0x30==0
             regular=bool(flag&0x40 and not flag&1) or bool(enhanced and flag in (0x03,0x23))
+            if legacy:
+                subdir=False
+                regular=flag in (0x40,0x60)
             if not(subdir or regular):
                 warnings.append(f"Skipped unrecognized/open directory entry at {start}:{i}");continue
             if not plausible_name(e[5:16]): raise DiskError("invalid active directory filename")
@@ -175,7 +186,7 @@ def read_dos2(d):
             if len(files)>=MAX_FILES: raise DiskError("file limit exceeded")
             wide=bool(flag&4); saw_mydos|=wide
             try:
-                data=dos2_chain(d,first,length,i,wide)
+                data=dos2_chain(d,first,length,i,wide,legacy)
                 files.append(file_record(path,data,length,bool(flag&32),first))
                 if path.upper() in ("DOS.SYS","DUP.SYS"):system_data[path.upper()]=data
             except DiskError as ex:
@@ -185,7 +196,7 @@ def read_dos2(d):
     except DiskError:
         if not files:return None
         warnings.append("Directory traversal stopped at invalid entry")
-    fs="MyDOS-compatible" if saw_mydos else ("DOS 2.5-compatible (enhanced density)" if enhanced else "DOS 2.x-compatible")
+    fs="Atari DOS 1-compatible" if legacy else "MyDOS-compatible" if saw_mydos else ("DOS 2.5-compatible (enhanced density)" if enhanced else "DOS 2.x-compatible")
     # A DOS-compatible disk filesystem is not a proof of a particular resident DOS.
     dos="DOS.SYS present — version unknown" if any(f["path"].upper()=="DOS.SYS" for f in files) else "No DOS.SYS found"
     labels=[(b"MYDOS","MyDOS"),(b"SPARTADOS","SpartaDOS"),(b"SMARTDOS","SmartDOS"),(b"DOS 2.5","Atari DOS 2.5"),(b"DOS 2.0","Atari DOS 2.0"),(b"DOS 2.0S","Atari DOS 2.0S"),(b"BIBODOS","BiboDOS"),(b"TURBODOS","TurboDOS"),(b"XDOS","XDOS")]
@@ -197,6 +208,10 @@ def read_dos2(d):
             if sig in upper:
                 dos=label+" (system-file label)";evidence=f"Found {sig.decode()} in {name}";break
         if evidence.startswith("Found"):break
+    if legacy:
+        if not files and free!=total:return None
+        evidence="DOS 1 VTOC and legacy sector sequence"
+        if any(f["path"].upper()=="DOS.SYS" for f in files):dos="DOS 1-compatible system file present"
     return fs,dos,evidence,files,warnings,None
 
 def read_sparta(d):
@@ -250,12 +265,166 @@ def read_sparta(d):
     dos=f"SpartaDOS-compatible boot file: {bootfile}" if bootfile else ("Boot file reference unresolved" if boot else "No SpartaDOS boot file configured")
     return fs,dos,f"Validated sector map and root directory; format byte 0x{b[32]:02X}",files,warnings,namepart(b[22:30])
 
+# DOS 3: directory sectors 16–23, FAT 24, 1K allocation blocks.
+# Atari DOS 3 System Reference Manual and atari_disk format notes.
+def read_dos3(d):
+    if d.sector_size!=128 or d.sectors not in (720,1040):return None
+    directory=b"".join(d.sector(n) for n in range(16,24))
+    blocks=directory[14]
+    if directory[15]!=0xA5 or directory[:14]!=bytes(14) or blocks not in (87,127) or blocks>(d.sectors-24)//8:return None
+    fat=d.sector(24)
+    if any(v not in (0xFD,0xFE,0xFF) and v>=blocks for v in fat[:blocks]):return None
+    if any(v!=0xFF for v in fat[blocks:]):return None
+    files=[];warnings=[];used=set()
+    for i in range(16,len(directory),16):
+        e=directory[i:i+16];flag=e[0]
+        if not flag:break
+        if flag==0x80:continue
+        if flag not in (0xC0,0xE0) or not plausible_name(e[1:12]):return None
+        path=fname(e[1:12]);count,first=e[12:14];length=u16(e,14)
+        while count and length<=(count-1)*1024 and length+65536<=count*1024:length+=65536
+        try:
+            if not count:
+                if length:raise DiskError("nonzero DOS 3 size with no blocks")
+                data=b""
+            else:
+                if not (count-1)*1024 < length <= count*1024:raise DiskError("invalid DOS 3 size")
+                current=first;seen=set();out=bytearray()
+                for j in range(count):
+                    if current>=blocks or current in seen or current in used:raise DiskError("invalid/shared DOS 3 block")
+                    seen.add(current)
+                    for n in range(25+current*8,33+current*8):out.extend(d.sector(n))
+                    current=fat[current]
+                if current!=0xFD:raise DiskError("DOS 3 chain has no final block")
+                used.update(seen);data=bytes(out[:length])
+            files.append(file_record(path,data,count*8,bool(flag&0x20),25+first*8))
+        except DiskError as ex:
+            warnings.append(f"{path}: {ex}")
+            files.append(file_record(path,None,count*8,bool(flag&0x20),25+first*8,str(ex),length))
+    dos="Atari DOS 3 system files present" if any(f["path"]=="FMS.SYS" for f in files) else "No DOS version confirmed"
+    return "Atari DOS 3-compatible",dos,"Validated DOS 3 directory header and allocation table",files,warnings,None
+
+# DOS Four Technical Reference Manual: initial support for 720-sector
+# 0x52 mode (six sectors per block), tested against the Holmes collection.
+def read_dos4(d):
+    if (d.sector_size,d.sectors)!=(128,720):return None
+    fat=d.sector(360)
+    if fat[0]!=0x52 or any(fat[i] for i in (4,6,7)):return None
+    def valid(n):return 8<=n<=127 and n not in (66,67)
+    allocated=set()
+    for head,count in ((fat[1],fat[3]),(fat[2],fat[5])):
+        for _ in range(count):
+            if not valid(head) or head in allocated:return None
+            allocated.add(head);head=fat[head]
+        if head:return None
+    directory=b"".join(d.sector(n) for n in range(349,360))
+    files=[];warnings=[]
+    for i in range(0,len(directory),16):
+        e=directory[i:i+16];flag=e[0]
+        if not flag:break
+        if flag==0x80:continue
+        if flag not in (0x40,0x60) or e[4]!=0 or not plausible_name(e[5:16]):return None
+        name=fname(e[5:16]);count,offset,head=e[1:4]
+        if not count or not valid(head) or offset>=128:return None
+        current=head;seen=set();out=bytearray()
+        try:
+            for j in range(count):
+                if not valid(current) or current in seen or current in allocated:raise DiskError("invalid/shared DOS 4 block")
+                seen.add(current);nxt=fat[current]
+                last=j==count-1
+                if last and nxt>=6:raise DiskError("invalid DOS 4 final-sector offset")
+                for k in range(nxt+1 if last else 6):out.extend(d.sector(1+(current-8)*6+k))
+                current=nxt
+            allocated.update(seen)
+            data=bytes(out[:len(out)-128+offset+1])
+            files.append(file_record(name,data,(len(data)+127)//128,bool(flag&32),1+(head-8)*6))
+        except DiskError as ex:
+            warnings.append(f"{name}: {ex}")
+            files.append(file_record(name,None,count*6,bool(flag&32),1+(head-8)*6,str(ex)))
+    if not files or not any("warning" not in f for f in files):return None
+    dos="DOS 4 system file present" if any(f["path"]=="QDOS.SYS" for f in files) else "No DOS version confirmed"
+    return "Atari DOS 4-compatible",dos,"Validated DOS 4 directory and block chains (720-sector mode 0x52)",files,warnings,None
+
+# DOS XE Owner's Manual: 256-byte logical blocks, sector label validation.
+# Root directory only; unsupported subdirectories produce a partial result.
+def read_dosxe(d):
+    if d.sector_size not in (128,256) or d.sectors<12 or d.sector(1)[0]!=0x58:return None
+    def block(n):
+        if n<4:raise DiskError("DOS XE reserved block")
+        return d.sector(n*2)+d.sector(n*2+1) if d.sector_size==128 else d.sector(n)
+    try:vtoc=block(4);root=block(5)
+    except DiskError:return None
+    vol=vtoc[8:10]
+    if vol[0]==vol[1] or root[250:254]!=b"\0\0"+vol or root[254:]!=b"\0\xff":return None
+    files=[];warnings=[];seen=set();claimed=set()
+    current=5
+    for seq in range(256):
+        if not current:break
+        if current in seen or current in claimed:warnings.append("DOS XE cyclic/shared directory");break
+        seen.add(current)
+        try:dr=block(current)
+        except DiskError as ex:warnings.append(str(ex));break
+        if dr[250:256]!=b"\0\0"+vol+bytes((seq,255)):
+            warnings.append("DOS XE directory label mismatch");break
+        for off in range(0,245,49):
+            e=dr[off:off+49];flag=e[0]
+            if flag in (0,0x80):continue
+            if not flag&0x40 or flag&0x80 or not plausible_name(e[1:12]):
+                warnings.append("Skipped unrecognized DOS XE directory entry");continue
+            name=fname(e[1:12]);label=e[15:19]
+            if flag&0x30:
+                warnings.append(f"{name}: DOS XE subdirectory not traversed");continue
+            full=u16(e,12);last=e[14];length=full*250+last
+            sectors=full+bool(last);maps=[u16(e,k) for k in range(19,43,2) if u16(e,k)]
+            try:
+                if label[2:4]!=vol or last>250 or len(maps)!=(sectors+124)//125:raise DiskError("invalid DOS XE directory size/map")
+                data=bytearray();local=set();pos=0
+                for mseq,m in enumerate(maps):
+                    if m in local or m in seen or m in claimed:raise DiskError("shared DOS XE map block")
+                    local.add(m);mp=block(m)
+                    if mp[250:254]!=label or not 0x80<=mp[255]<0xFF:raise DiskError("DOS XE map label mismatch")
+                    for k in range(0,250,2):
+                        if pos>=sectors:break
+                        n=u16(mp,k)
+                        if n in local or n in seen or n in claimed:raise DiskError("shared DOS XE data block")
+                        local.add(n);sec=block(n)
+                        if sec[250:]!=label+pos.to_bytes(2,"little"):raise DiskError("DOS XE data label mismatch")
+                        data.extend(sec[:250]);pos+=1
+                if pos!=sectors:raise DiskError("incomplete DOS XE file map")
+                claimed.update(local)
+                files.append(file_record(name,bytes(data[:length]),None,None,maps[0] if maps else 0))
+            except DiskError as ex:
+                warnings.append(f"{name}: {ex}")
+                files.append(file_record(name,None,None,None,maps[0] if maps else 0,str(ex),length))
+        current=u16(dr,248)
+    else:warnings.append("DOS XE directory chain limit reached")
+    dos="DOS XE system file present" if any(f["path"]=="DOSXE.SYS" for f in files) else "No DOS version confirmed"
+    return "Atari DOS XE-compatible",dos,"Validated DOS XE boot marker, VTOC volume and directory labels; root directory support",files,warnings,None
+
+def boot_evidence(d):
+    # Atari OS six-byte disk boot header (zero count means 256).
+    # Conservative candidate detection, never a claim of successful boot.
+    b=d.sector(1)
+    count=b[1] or 256;load=u16(b,2);init=u16(b,4)
+    end=load+count*128
+    if b[0] not in (0,1,0x80) or count>d.sectors or not (0x400<=load<end<=0xD000) or not 0x400<=init<0xD000:return None
+    if b[6] not in (0x4C,0x20,0x78,0xA9,0xA2,0xA0,0xAD,0xAE,0xAC,0xD8,0x18,0x38,0x58,0xBA,0xCA,0xEA):return None
+    if len(set(b[6:]))<8:return None
+    return {"sectors":count,"load":f"0x{load:04X}","init":f"0x{init:04X}","entry_opcode":f"0x{b[6]:02X}"}
+
 def analyze(data,fmt):
-    result={"status":"error","sha256":hashlib.sha256(data).hexdigest(),"image_bytes":len(data),"files":[]}
+    result={"analysis_version":ANALYZER_VERSION,"status":"error","sha256":hashlib.sha256(data).hexdigest(),"image_bytes":len(data),"files":[]}
     try:
         d=open_disk(data,fmt); result.update(sector_size=d.sector_size,sector_count=d.sectors)
-        found=read_sparta(d) or read_dos2(d)
+        found=read_dosxe(d) or read_sparta(d) or read_dos3(d) or read_dos4(d) or read_dos2(d)
         if not found:
+            if not any(d.raw):
+                result.update(status="blank",filesystem="No filesystem detected",dos="Not identified",dos_evidence="Every payload byte is zero; no program or directory detected.",warnings=d.notes)
+                return result
+            boot=boot_evidence(d)
+            if boot:
+                result.update(status="boot_candidate",filesystem="No supported directory detected",dos="Not identified",dos_evidence="Plausible Atari boot header and entry opcode; boot not tested in an emulator.",boot=boot,warnings=d.notes)
+                return result
             result.update(status="unrecognized",filesystem="Unknown / custom",dos="Not identified",dos_evidence="No validated supported directory. May be a boot-only game, another filesystem, blank or damaged disk.",warnings=d.notes)
             return result
         fs,dos,ev,files,warnings,vol=found
