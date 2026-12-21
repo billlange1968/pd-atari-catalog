@@ -24,7 +24,7 @@ CHUNK_SIZE = 100
 MAX_CATALOG_BYTES = 95_000_000
 # Start no new chunks past 4h40m, leaving time for retries and deployment.
 SCAN_BUDGET_SECONDS = 4 * 3600 + 40 * 60
-MODES = ("pending", "retry-errors", "rescan-match", "inventory-only", "publish-only")
+MODES = ("pending", "retry-errors", "reanalyze-unrecognized", "rescan-match", "inventory-only", "publish-only")
 LIMITS = ("1", "100", "500", "1000", "all")
 
 
@@ -32,7 +32,7 @@ def merge_inventory(items, prior):
     """Preserve completed metadata, refreshing paths and exact source URLs."""
     if prior.get("schema") != 1:
         raise ValueError("Unexpected catalog schema")
-    if prior.get("analyzer_version") != ANALYZER_VERSION:
+    if prior.get("analyzer_version") not in ("1.0.0", ANALYZER_VERSION):
         raise ValueError("Analyzer version changed; review and migrate the old catalog first.")
     old = {disk["id"]: disk for disk in prior["disks"]}
     if len(items) < 0.90 * len(old):
@@ -40,9 +40,22 @@ def merge_inventory(items, prior):
     records = []
     for item in items:
         record = old.get(item["id"])
-        records.append({**record, **item} if record is not None else placeholder(item))
+        if record is not None:
+            merged={**record, **item}
+            if merged.get("status") not in ("pending","unsupported"):
+                merged.setdefault("analysis_version",prior["analyzer_version"])
+            # Once migrated, old records must retain their own previous version.
+            records.append(merged)
+        else:records.append(placeholder(item))
     return records
 
+def group_targets(targets,mode):
+    """Deduplicate the second pass by previously observed exact byte hash and format."""
+    groups={}
+    for d in targets:
+        key=(d["format"],d["sha256"]) if mode=="reanalyze-unrecognized" and d.get("sha256") else ("id",d["id"])
+        groups.setdefault(key,[]).append(d)
+    return list(groups.values())
 
 def select_targets(records, mode, path_filter, limit):
     if mode not in MODES:
@@ -61,9 +74,24 @@ def select_targets(records, mode, path_filter, limit):
         status = disk.get("status")
         if (mode == "pending" and status == "pending"
                 or mode == "retry-errors" and status == "error"
+                or mode == "reanalyze-unrecognized" and status == "unrecognized" and disk.get("analysis_version")!=ANALYZER_VERSION
                 or mode == "rescan-match"):
             targets.append(disk)
-    return targets if limit == "all" else targets[:int(limit)]
+    groups=group_targets(targets,mode)
+    return [d for group in (groups if limit=="all" else groups[:int(limit)]) for d in group]
+
+def update_group(group,result):
+    """Reuse only when fresh representative bytes match the previous digest.
+    A changed object or failed fetch never propagates a new result to other URLs."""
+    first=group[0];identity_of_first=first["path"];verified=bool(result.get("sha256") and result["sha256"]==first.get("sha256") and result.get("status")!="error")
+    members=group if verified else group[:1]
+    for d in members:
+        identity={key:d[key] for key in ("id","path","url","format")}
+        d.clear()
+        d.update(identity,**result)
+        d["analysis_version"]=ANALYZER_VERSION
+        if d is not first:d["reused_from"]=identity_of_first
+    return len(members)
 
 
 def make_document(records, link_count):
@@ -121,7 +149,8 @@ def main():
         raise RuntimeError("No supported inventory links discovered")
     records = merge_inventory(items, prior)
     targets = select_targets(records, args.mode, args.path_filter, args.limit)
-    print(f"Mode: {args.mode}; {len(targets):,} selected from {len(records):,} images.", flush=True)
+    groups = group_targets(targets,args.mode)
+    print(f"Mode: {args.mode}; {len(targets):,} entries selected, {len(groups):,} representative downloads, from {len(records):,} images.", flush=True)
     if args.dry_run:
         print("Dry run: no disk downloads or changes.", flush=True)
         return
@@ -133,30 +162,30 @@ def main():
             print("No matching targets; catalog unchanged.", flush=True)
         return
     attempted = 0
-    for offset in range(0, len(targets), CHUNK_SIZE):
+    downloads=0
+    for offset in range(0, len(groups), CHUNK_SIZE):
         if time.monotonic() - start > SCAN_BUDGET_SECONDS:
             print("Time budget reached; remaining images can be scanned in the next run.", flush=True)
             break
-        chunk = targets[offset:offset + CHUNK_SIZE]
+        chunk = groups[offset:offset + CHUNK_SIZE]
         counts = Counter()
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            futures = {pool.submit(work, disk, 2): disk for disk in chunk}
+            futures = {pool.submit(work, group[0], 2): group for group in chunk}
             for future in as_completed(futures):
-                disk = futures[future]
+                group = futures[future]
                 result = future.result()
-                # Replace analysis fields instead of retaining outdated findings.
-                identity = {key: disk[key] for key in ("id", "path", "url", "format")}
-                disk.clear()
-                disk.update(identity, **result)
+                updated=update_group(group,result)
                 counts[result["status"]] += 1
-                attempted += 1
-                if attempted % 25 == 0 or attempted == len(targets):
-                    print(f"Progress: {attempted:,}/{len(targets):,} attempted.", flush=True)
+                attempted += updated
+                downloads += 1
+                if downloads % 25 == 0 or downloads == len(groups):
+                    print(f"Progress: {downloads:,}/{len(groups):,} representative downloads; {attempted:,} records updated.", flush=True)
+                if updated<len(group):print("Representative changed or failed; other matching URLs left for a future scan.",flush=True)
         summary = checkpoint(records, link_count, attempted, commit=args.commit)
         if counts.get("error", 0) >= max(10, len(chunk) * 0.5):
             print("Many errors in this batch; stopping to avoid repeated archive requests. Review errors and retry later.", flush=True)
             break
-    report = f"### Holmes analysis complete\n\n- Attempted: {attempted:,} of {len(targets):,} selected\n- Cataloged directory entries: {sum(len(d.get('files', [])) for d in records):,}\n- Pending supported images: {sum(d['status']=='pending' for d in records):,}\n"
+    report = f"### Holmes analysis complete\n\n- Records updated: {attempted:,} of {len(targets):,} selected\n- Representative downloads attempted: {downloads:,}\n- Cataloged directory entries: {sum(len(d.get('files', [])) for d in records):,}\n- Pending supported images: {sum(d['status']=='pending' for d in records):,}\n- Remaining first-pass unrecognized: {sum(d['status']=='unrecognized' and d.get('analysis_version')!=ANALYZER_VERSION for d in records):,}\n- Boot candidates (not emulator-verified): {sum(d['status']=='boot_candidate' for d in records):,}\n"
     print(report, flush=True)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
